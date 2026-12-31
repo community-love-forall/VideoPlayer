@@ -1,6 +1,7 @@
 package com.github.squi2rel.vp;
 
 import com.github.squi2rel.vp.i18n.VpTranslation;
+import com.github.squi2rel.vp.provider.YouTubeProvider;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -31,7 +32,7 @@ public final class YtDlpManager {
     public static String effectiveExecutable(String configured) {
         String explicit = configured == null ? "" : configured.trim();
         if (!explicit.isBlank() && !isManagedExecutable(explicit)) return explicit;
-        Path managed = managedExecutable().toAbsolutePath();
+        Path managed = managedExecutable().toAbsolutePath().normalize();
         boolean executable = NativeDownloadConfig.osKey().equals("windows") || Files.isExecutable(managed);
         if (Files.isRegularFile(managed) && executable && !managed.equals(rejectedManagedExecutable)) {
             return managed.toString();
@@ -47,6 +48,44 @@ public final class YtDlpManager {
         return "";
     }
 
+    public static void configureDefaultYouTubeProvider() {
+        String effective = effectiveExecutable("");
+        if (!effective.isBlank()) {
+            YouTubeProvider.configureYtdlPath(effective);
+        }
+        YouTubeProvider.configureMissingYtdlHandler(YtDlpManager::ensureDefaultExecutable);
+    }
+
+    static String ensureDefaultExecutable() {
+        if (VideoPlayerMain.android) return "";
+        try {
+            EnsureResult result = ensureAvailable(
+                    "",
+                    NativeDownloadConfig.load(),
+                    NativeDownloadConfig.platformKey(),
+                    "",
+                    null
+            );
+            if (result == null || !result.available() || result.detection() == null) {
+                if (result != null && result.installation() != null && !result.installation().success()) {
+                    VideoPlayerMain.LOGGER.warn(
+                            "Unable to automatically install yt-dlp: {}",
+                            result.installation().message() == null ? "unknown" : result.installation().message().fallback(),
+                            result.installation().error()
+                    );
+                }
+                return "";
+            }
+            String executable = result.detection().executable();
+            if (executable == null || executable.isBlank()) return "";
+            YouTubeProvider.configureYtdlPath(executable);
+            return executable;
+        } catch (RuntimeException error) {
+            VideoPlayerMain.LOGGER.warn("Unable to make yt-dlp available for YouTube resolution", error);
+            return "";
+        }
+    }
+
     public static Detection detect(String configured) {
         return detect(configured, ALWAYS_ACTIVE);
     }
@@ -59,7 +98,7 @@ public final class YtDlpManager {
             return detectCommand(explicit, Source.CONFIGURED, guard);
         }
 
-        Path managed = managedExecutable().toAbsolutePath();
+        Path managed = managedExecutable().toAbsolutePath().normalize();
         if (Files.isRegularFile(managed)) {
             Detection detection = detectCommand(managed.toString(), Source.MANAGED, guard);
             if (detection.available()) {
@@ -195,7 +234,7 @@ public final class YtDlpManager {
                 ), "managed");
             }
             NativePackageManager.DownloadResult result = NativePackageManager.downloadAndInstallFile(
-                    TOOL_NAME, platform, tool.sources(platform), proxy, destination, !platform.startsWith("windows_"),
+                    TOOL_NAME, platform, tool.sources(platform), proxy, destination, !isWindowsPlatform(platform),
                     file -> verifyVersion(file, tool.version, guard), listener, guard);
             if (result.success()) rejectedManagedExecutable = null;
             return result;
@@ -284,7 +323,7 @@ public final class YtDlpManager {
 
     private static boolean validManagedExecutable(Path executable, String expectedVersion, String platform,
                                                   BooleanSupplier active) {
-        boolean executableFile = platform != null && platform.startsWith("windows_")
+        boolean executableFile = isWindowsPlatform(platform)
                 ? Files.isRegularFile(executable)
                 : Files.isRegularFile(executable) && Files.isExecutable(executable);
         if (!executableFile) return false;
@@ -310,14 +349,22 @@ public final class YtDlpManager {
         ), error);
     }
 
-    private static List<String> pathCandidates() {
-        return NativeDownloadConfig.osKey().equals("windows")
-                ? List.of("yt-dlp.exe", "yt-dlp")
-                : List.of("yt-dlp", "yt-dlp.exe");
+    public static List<String> pathCandidates() {
+        return pathCandidates(NativeDownloadConfig.osKey());
     }
 
-    private static String executableName(String platform) {
-        return platform != null && platform.startsWith("windows_") ? "yt-dlp.exe" : "yt-dlp";
+    static List<String> pathCandidates(String osKey) {
+        return "windows".equals(osKey)
+                ? List.of("yt-dlp.exe", "yt-dlp")
+                : List.of("yt-dlp");
+    }
+
+    static String executableName(String platform) {
+        return isWindowsPlatform(platform) ? "yt-dlp.exe" : "yt-dlp";
+    }
+
+    private static boolean isWindowsPlatform(String platform) {
+        return "windows".equals(NativeDownloadConfig.osFromPlatform(platform));
     }
 
     private static String sanitizeSegment(String value) {
@@ -326,6 +373,8 @@ public final class YtDlpManager {
     }
 
     private static Path configDir() {
+        String configured = System.getProperty("videoplayer.configDir", "").trim();
+        if (!configured.isBlank()) return Path.of(configured);
         try {
             Class<?> loader = Class.forName("net.fabricmc.loader.api.FabricLoader");
             Object instance = loader.getMethod("getInstance").invoke(null);
@@ -333,8 +382,6 @@ public final class YtDlpManager {
             if (path instanceof Path configPath) return configPath;
         } catch (Throwable ignored) {
         }
-        String configured = System.getProperty("videoplayer.configDir", "").trim();
-        if (!configured.isBlank()) return Path.of(configured);
         return Path.of(System.getProperty("user.dir", ".")).resolve("config");
     }
 

@@ -1,5 +1,6 @@
 package com.github.squi2rel.vp.provider;
 
+import com.github.squi2rel.vp.YtDlpManager;
 import com.github.squi2rel.vp.i18n.VpTranslation;
 import com.github.squi2rel.vp.provider.youtube.YouTubeQuality;
 import com.github.squi2rel.vp.video.VideoParams;
@@ -39,7 +40,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public class YouTubeProvider implements IVideoProvider {
     private static final Logger LOGGER = LoggerFactory.getLogger("videoplayer");
-    private static final String[] YT_DLP_CANDIDATES = {"yt-dlp", "yt-dlp.exe"};
     private static final long YT_DLP_TIMEOUT_SECONDS = 30;
     private static final int MAX_YTDLP_OUTPUT_BYTES = 16 * 1024 * 1024;
     private static final int MAX_SUBTITLE_OPTIONS = 24;
@@ -418,15 +418,21 @@ public class YouTubeProvider implements IVideoProvider {
                 missing = e;
             }
         }
-        for (String executable : YT_DLP_CANDIDATES) {
+        for (String executable : ytDlpCandidates()) {
+            if (executable.equals(configured)) continue;
             cancellation.throwIfCancelled();
             try {
                 return executeYtDlp(executable, url, heightLimit, cancellation, resolutionId, threadName);
             } catch (YtDlpStartException e) {
-                missing = e;
+                if (missing == null) missing = e;
+                else missing.addSuppressed(e);
             }
         }
         throw new YtDlpMissingException(missing);
+    }
+
+    static List<String> ytDlpCandidates() {
+        return YtDlpManager.pathCandidates();
     }
 
     private static String installMissingYtdl() {

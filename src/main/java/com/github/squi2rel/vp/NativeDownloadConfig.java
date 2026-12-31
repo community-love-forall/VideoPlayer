@@ -94,6 +94,10 @@ public class NativeDownloadConfig {
     }
 
     private static Path configDir() {
+        String configured = System.getProperty("videoplayer.configDir", "").trim();
+        if (!configured.isBlank()) {
+            return Path.of(configured);
+        }
         try {
             Class<?> loader = Class.forName("net.fabricmc.loader.api.FabricLoader");
             Object instance = loader.getMethod("getInstance").invoke(null);
@@ -102,10 +106,6 @@ public class NativeDownloadConfig {
                 return configPath;
             }
         } catch (Throwable ignored) {
-        }
-        String configured = System.getProperty("videoplayer.configDir", "").trim();
-        if (!configured.isBlank()) {
-            return Path.of(configured);
         }
         return Path.of(System.getProperty("user.dir", ".")).resolve("config");
     }
@@ -258,8 +258,8 @@ public class NativeDownloadConfig {
     public static String osKey() {
         if (Files.exists(Path.of("/system/build.prop"))) return "android";
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        if (os.contains("win")) return "windows";
         if (os.contains("mac") || os.contains("darwin")) return "macos";
+        if (os.contains("win")) return "windows";
         if (os.contains("linux")) return "linux";
         return os.replaceAll("[^a-z0-9]+", "_");
     }

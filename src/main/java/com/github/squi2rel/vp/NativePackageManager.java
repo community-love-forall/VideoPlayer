@@ -604,8 +604,7 @@ public final class NativePackageManager {
 
     private static String normalizedDestinationKey(Path destination) {
         String key = destination.toString();
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        return os.contains("win") ? key.toLowerCase(Locale.ROOT) : key;
+        return "windows".equals(NativeDownloadConfig.osKey()) ? key.toLowerCase(Locale.ROOT) : key;
     }
 
     private static String sha256Text(String value) {

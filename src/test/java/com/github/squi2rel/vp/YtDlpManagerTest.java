@@ -1,7 +1,9 @@
 package com.github.squi2rel.vp;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CancellationException;
@@ -88,5 +90,112 @@ class YtDlpManagerTest {
 
         assertFalse(result.success());
         assertInstanceOf(CancellationException.class, result.error());
+    }
+
+    @Test
+    void resolvesOsSpecificCandidatesExecutableNamesAndDownloadAssets() throws Exception {
+        NativeDownloadConfig config = new NativeDownloadConfig();
+        NativeDownloadConfig.ToolDownload tool = config.tool(YtDlpManager.TOOL_NAME);
+
+        withSystemProperties("Windows 11", "amd64", null, () -> {
+            assertEquals("windows", NativeDownloadConfig.osKey());
+            assertEquals(NativeDownloadConfig.WINDOWS_X64, NativeDownloadConfig.platformKey());
+            assertEquals(List.of("yt-dlp.exe", "yt-dlp"), YtDlpManager.pathCandidates());
+            assertEquals("yt-dlp.exe", YtDlpManager.executableName(NativeDownloadConfig.platformKey()));
+            assertEquals("yt-dlp.exe", YtDlpManager.managedExecutable(config, NativeDownloadConfig.platformKey()).getFileName().toString());
+            assertTrue(tool.sources(NativeDownloadConfig.WINDOWS_X64).getFirst().url.endsWith("/yt-dlp.exe"));
+        });
+
+        withSystemProperties("Linux", "amd64", null, () -> {
+            assertEquals("linux", NativeDownloadConfig.osKey());
+            assertEquals(NativeDownloadConfig.LINUX_X64, NativeDownloadConfig.platformKey());
+            assertEquals(List.of("yt-dlp"), YtDlpManager.pathCandidates());
+            assertEquals("yt-dlp", YtDlpManager.executableName(NativeDownloadConfig.platformKey()));
+            assertEquals("yt-dlp", YtDlpManager.managedExecutable(config, NativeDownloadConfig.platformKey()).getFileName().toString());
+            assertTrue(tool.sources(NativeDownloadConfig.LINUX_X64).getFirst().url.endsWith("/yt-dlp_linux"));
+        });
+
+        withSystemProperties("Linux", "aarch64", null, () -> {
+            assertEquals("linux", NativeDownloadConfig.osKey());
+            assertEquals(NativeDownloadConfig.LINUX_ARM64, NativeDownloadConfig.platformKey());
+            assertEquals(List.of("yt-dlp"), YtDlpManager.pathCandidates());
+            assertEquals("yt-dlp", YtDlpManager.executableName(NativeDownloadConfig.platformKey()));
+            assertEquals("yt-dlp", YtDlpManager.managedExecutable(config, NativeDownloadConfig.platformKey()).getFileName().toString());
+            assertTrue(tool.sources(NativeDownloadConfig.LINUX_ARM64).getFirst().url.endsWith("/yt-dlp_linux_aarch64"));
+        });
+
+        withSystemProperties("Mac OS X", "aarch64", null, () -> {
+            assertEquals("macos", NativeDownloadConfig.osKey());
+            assertEquals(NativeDownloadConfig.MACOS_ARM64, NativeDownloadConfig.platformKey());
+            assertEquals(List.of("yt-dlp"), YtDlpManager.pathCandidates());
+            assertEquals("yt-dlp", YtDlpManager.executableName(NativeDownloadConfig.platformKey()));
+            assertEquals("yt-dlp", YtDlpManager.managedExecutable(config, NativeDownloadConfig.platformKey()).getFileName().toString());
+            assertTrue(tool.sources(NativeDownloadConfig.MACOS_ARM64).getFirst().url.endsWith("/yt-dlp_macos"));
+        });
+
+        withSystemProperties("Darwin", "x86_64", null, () -> {
+            assertEquals("macos", NativeDownloadConfig.osKey());
+            assertEquals(NativeDownloadConfig.MACOS_X64, NativeDownloadConfig.platformKey());
+            assertEquals(List.of("yt-dlp"), YtDlpManager.pathCandidates());
+            assertEquals("yt-dlp", YtDlpManager.executableName(NativeDownloadConfig.platformKey()));
+            assertTrue(tool.sources(NativeDownloadConfig.MACOS_X64).getFirst().url.endsWith("/yt-dlp_macos"));
+        });
+    }
+
+    @Test
+    void resolvesCustomManagedAndPathFallbackExecutables(@TempDir Path tempConfigDir) throws Exception {
+        withSystemProperties("Linux", "amd64", tempConfigDir.toString(), () -> {
+            assertEquals("/opt/tools/yt-dlp", YtDlpManager.effectiveExecutable("/opt/tools/yt-dlp"));
+            assertEquals("", YtDlpManager.effectiveExecutable(""));
+
+            Path managed = YtDlpManager.managedExecutable().toAbsolutePath().normalize();
+            assertEquals("yt-dlp", managed.getFileName().toString());
+            assertTrue(managed.startsWith(tempConfigDir.toAbsolutePath().normalize()));
+
+            Path downloaded = tempConfigDir.resolve("downloaded-yt-dlp.tmp");
+            Files.writeString(downloaded, "#!/bin/sh\necho 2026.07.04\n");
+            NativePackageManager.installFile(downloaded, managed, true, null, () -> true);
+
+            assertTrue(Files.isRegularFile(managed));
+            assertTrue(Files.isExecutable(managed));
+            assertEquals(managed.toString(), YtDlpManager.effectiveExecutable(""));
+        });
+
+        withSystemProperties("Windows 11", "amd64", tempConfigDir.toString(), () -> {
+            assertEquals("C:\\Tools\\yt-dlp.exe", YtDlpManager.effectiveExecutable("C:\\Tools\\yt-dlp.exe"));
+            assertEquals("", YtDlpManager.effectiveExecutable(""));
+
+            Path managed = YtDlpManager.managedExecutable().toAbsolutePath().normalize();
+            assertEquals("yt-dlp.exe", managed.getFileName().toString());
+            Files.createDirectories(managed.getParent());
+            Files.writeString(managed, "stub");
+            assertEquals(managed.toString(), YtDlpManager.effectiveExecutable(""));
+        });
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    private static void withSystemProperties(String osName, String osArch, String configDir, ThrowingRunnable action) throws Exception {
+        String previousOs = System.getProperty("os.name");
+        String previousArch = System.getProperty("os.arch");
+        String previousConfigDir = System.getProperty("videoplayer.configDir");
+        System.setProperty("os.name", osName);
+        System.setProperty("os.arch", osArch);
+        if (configDir != null) System.setProperty("videoplayer.configDir", configDir);
+        try {
+            action.run();
+        } finally {
+            restoreProperty("os.name", previousOs);
+            restoreProperty("os.arch", previousArch);
+            restoreProperty("videoplayer.configDir", previousConfigDir);
+        }
+    }
+
+    private static void restoreProperty(String key, String previous) {
+        if (previous == null) System.clearProperty(key);
+        else System.setProperty(key, previous);
     }
 }

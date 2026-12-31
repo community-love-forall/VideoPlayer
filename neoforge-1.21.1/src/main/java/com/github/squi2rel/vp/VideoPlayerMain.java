@@ -45,6 +45,7 @@ public final class VideoPlayerMain {
         version = container.getModInfo().getVersion().toString();
         System.setProperty("videoplayer.version", version);
         VideoProviders.register();
+        YtDlpManager.configureDefaultYouTubeProvider();
         modBus.addListener(this::registerPayloads);
         IEventBus gameBus = NeoForge.EVENT_BUS;
         gameBus.addListener(this::serverStarted);

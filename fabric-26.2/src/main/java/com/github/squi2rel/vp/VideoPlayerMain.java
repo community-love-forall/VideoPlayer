@@ -46,6 +46,7 @@ public class VideoPlayerMain implements ModInitializer {
         }
         System.setProperty("videoplayer.version", version);
         VideoProviders.register();
+        YtDlpManager.configureDefaultYouTubeProvider();
         VideoPayload.register();
         ServerLifecycleEvents.SERVER_STARTED.register(s -> {
             server = s;

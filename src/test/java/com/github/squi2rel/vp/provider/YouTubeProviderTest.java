@@ -1,12 +1,15 @@
 package com.github.squi2rel.vp.provider;
 
+import com.github.squi2rel.vp.YtDlpManager;
 import com.github.squi2rel.vp.video.VideoParams;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -271,15 +274,17 @@ class YouTubeProviderTest {
 
     @Test
     void retriesOnceAfterMissingYtdlpUsingInstallerCallback() throws Exception {
-        AtomicInteger starts = new AtomicInteger();
+        List<String> attemptedExecutables = new ArrayList<>();
         AtomicInteger installs = new AtomicInteger();
         YouTubeProvider.configureMissingYtdlHandler(() -> {
             installs.incrementAndGet();
             return "installed-yt-dlp";
         });
         YouTubeProvider provider = new YouTubeProvider(command -> {
-            int attempt = starts.incrementAndGet();
-            if (attempt < 3) throw new java.io.IOException("missing");
+            attemptedExecutables.add(command.getFirst());
+            if (!"installed-yt-dlp".equals(command.getFirst())) {
+                throw new java.io.IOException("missing: " + command.getFirst());
+            }
             return jsonProcess();
         });
 
@@ -288,7 +293,144 @@ class YouTubeProviderTest {
 
         assertNotNull(info);
         assertEquals(1, installs.get());
-        assertEquals(3, starts.get());
+        List<String> expected = new ArrayList<>(YouTubeProvider.ytDlpCandidates());
+        expected.add("installed-yt-dlp");
+        assertEquals(expected, attemptedExecutables);
+    }
+
+    @Test
+    void resolvesWindowsCandidatesWithExeFirst() throws Exception {
+        withOs("Windows 11", "amd64", () -> {
+            assertEquals(List.of("yt-dlp.exe", "yt-dlp"), YouTubeProvider.ytDlpCandidates());
+
+            List<String> attempted = new ArrayList<>();
+            YouTubeProvider provider = new YouTubeProvider(command -> {
+                attempted.add(command.getFirst());
+                if ("yt-dlp.exe".equals(command.getFirst())) {
+                    throw new java.io.IOException("Cannot run program \"yt-dlp.exe\"");
+                }
+                return jsonProcess();
+            });
+
+            VideoInfo info = provider.from("https://www.youtube.com/watch?v=vp-win-fallback", source(new ArrayList<>()))
+                    .get(5, TimeUnit.SECONDS);
+
+            assertNotNull(info);
+            assertEquals(List.of("yt-dlp.exe", "yt-dlp"), attempted);
+        });
+    }
+
+    @Test
+    void neverCallsExeOnLinuxAmd64OrAarch64() throws Exception {
+        for (String arch : List.of("amd64", "aarch64")) {
+            withOs("Linux", arch, () -> {
+                assertEquals(List.of("yt-dlp"), YouTubeProvider.ytDlpCandidates());
+
+                List<String> attempted = new ArrayList<>();
+                List<String> replies = new ArrayList<>();
+                YouTubeProvider provider = new YouTubeProvider(command -> {
+                    attempted.add(command.getFirst());
+                    throw new java.io.IOException("Cannot run program \"" + command.getFirst() + "\"");
+                });
+
+                VideoInfo info = provider.from("https://www.youtube.com/watch?v=vp-linux-" + arch, source(replies))
+                        .get(5, TimeUnit.SECONDS);
+
+                assertNotNull(info);
+                assertEquals("", info.path());
+                assertEquals(List.of("yt-dlp"), attempted);
+                assertFalse(attempted.contains("yt-dlp.exe"));
+                assertFalse(replies.isEmpty());
+            });
+        }
+    }
+
+    @Test
+    void neverCallsExeOnMacOsAndDarwin() throws Exception {
+        for (String[] pair : new String[][]{{"Mac OS X", "aarch64"}, {"Darwin", "x86_64"}}) {
+            withOs(pair[0], pair[1], () -> {
+                assertEquals(List.of("yt-dlp"), YouTubeProvider.ytDlpCandidates());
+
+                List<String> attempted = new ArrayList<>();
+                YouTubeProvider provider = new YouTubeProvider(command -> {
+                    attempted.add(command.getFirst());
+                    throw new java.io.IOException("Cannot run program \"" + command.getFirst() + "\"");
+                });
+
+                VideoInfo info = provider.from("https://www.youtube.com/watch?v=vp-macos", source(new ArrayList<>()))
+                        .get(5, TimeUnit.SECONDS);
+
+                assertNotNull(info);
+                assertEquals(List.of("yt-dlp"), attempted);
+                assertFalse(attempted.contains("yt-dlp.exe"));
+            });
+        }
+    }
+
+    @Test
+    void usesConfiguredExecutableBeforePathFallbackWithoutExeOnLinux() throws Exception {
+        withOs("Linux", "amd64", () -> {
+            List<String> attempted = new ArrayList<>();
+            YouTubeProvider.configureYtdlPath("/custom/bin/yt-dlp");
+            YouTubeProvider provider = new YouTubeProvider(command -> {
+                attempted.add(command.getFirst());
+                if ("/custom/bin/yt-dlp".equals(command.getFirst())) {
+                    throw new java.io.IOException("missing configured executable");
+                }
+                return jsonProcess();
+            });
+
+            VideoInfo info = provider.from("https://www.youtube.com/watch?v=vp-linux-configured", source(new ArrayList<>()))
+                    .get(5, TimeUnit.SECONDS);
+
+            assertNotNull(info);
+            assertEquals(List.of("/custom/bin/yt-dlp", "yt-dlp"), attempted);
+
+            List<String> dedupAttempted = new ArrayList<>();
+            YouTubeProvider.configureYtdlPath("yt-dlp");
+            YouTubeProvider failingProvider = new YouTubeProvider(command -> {
+                dedupAttempted.add(command.getFirst());
+                throw new java.io.IOException("missing yt-dlp");
+            });
+
+            VideoInfo fallback = failingProvider.from("https://www.youtube.com/watch?v=vp-linux-dedup", source(new ArrayList<>()))
+                    .get(5, TimeUnit.SECONDS);
+
+            assertNotNull(fallback);
+            assertEquals(List.of("yt-dlp"), dedupAttempted);
+        });
+    }
+
+    @Test
+    void defaultServerConfigurationUsesManagedLinuxExecutable(@TempDir Path tempConfigDir) throws Exception {
+        String previousConfigDir = System.getProperty("videoplayer.configDir");
+        System.setProperty("videoplayer.configDir", tempConfigDir.toString());
+        try {
+            withOs("Linux", "amd64", () -> {
+                Path managed = YtDlpManager.managedExecutable().toAbsolutePath().normalize();
+                assertTrue(managed.startsWith(tempConfigDir.toAbsolutePath().normalize()));
+                assertEquals("yt-dlp", managed.getFileName().toString());
+                Files.createDirectories(managed.getParent());
+                Files.writeString(managed, "#!/bin/sh\n");
+                managed.toFile().setExecutable(true, true);
+
+                YtDlpManager.configureDefaultYouTubeProvider();
+
+                List<String> attempted = new ArrayList<>();
+                YouTubeProvider provider = new YouTubeProvider(command -> {
+                    attempted.add(command.getFirst());
+                    return jsonProcess();
+                });
+
+                VideoInfo info = provider.from("https://www.youtube.com/watch?v=vp-managed-linux", source(new ArrayList<>()))
+                        .get(5, TimeUnit.SECONDS);
+
+                assertNotNull(info);
+                assertEquals(List.of(managed.toString()), attempted);
+            });
+        } finally {
+            restoreProperty("videoplayer.configDir", previousConfigDir);
+        }
     }
 
     @Test
@@ -427,6 +569,29 @@ class YouTubeProviderTest {
             Thread.sleep(10L);
         }
         return condition.getAsBoolean();
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    private static void withOs(String osName, String osArch, ThrowingRunnable action) throws Exception {
+        String previousOs = System.getProperty("os.name");
+        String previousArch = System.getProperty("os.arch");
+        System.setProperty("os.name", osName);
+        System.setProperty("os.arch", osArch);
+        try {
+            action.run();
+        } finally {
+            restoreProperty("os.name", previousOs);
+            restoreProperty("os.arch", previousArch);
+        }
+    }
+
+    private static void restoreProperty(String key, String previous) {
+        if (previous == null) System.clearProperty(key);
+        else System.setProperty(key, previous);
     }
 
     public static final class YtDlpJsonProcess {
